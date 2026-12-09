@@ -18,6 +18,9 @@ import {
 import { PlateCamera } from '@/components/PlateCamera'
 import { PlateInput } from '@/components/PlateInput'
 import { ServiceDialog } from '@/components/ServiceDialog'
+import { CarPhotoButton, CarPhotoPicker } from '@/components/CarPhoto'
+import { uploadSessionPhoto } from '@/services/photos'
+import { listDueSubscriptionsForVehicle } from '@/services/subscriptions'
 import {
   SessionPaymentDialog,
   type SessionPaymentMode,
@@ -37,6 +40,7 @@ import {
   Textarea,
 } from '@/components/ui'
 import { cx } from '@/lib/cx'
+import { toArabicError } from '@/lib/errors'
 import { useAction, useAsync } from '@/hooks/useAsync'
 import { useOnline } from '@/hooks/useOnline'
 import { useToast } from '@/hooks/useToast'
@@ -45,6 +49,8 @@ import {
   previewExit,
   registerEntry,
   registerExit,
+  listUnpaidForVehicle,
+  settleSession,
 } from '@/services/parking'
 import { listSessionServices } from '@/services/extras'
 import { logOcrAttempt } from '@/services/ocr'
@@ -67,6 +73,8 @@ import type {
   RegisterExitResult,
   ServiceRow,
   ServiceType,
+  SessionDetail,
+  SubscriptionRow,
 } from '@/types/database'
 
 type Mode = 'search' | 'entry' | 'exit'
@@ -96,6 +104,14 @@ export function GatePage() {
     detected: string
     confidence: number
   } | null>(null)
+
+  // صورة السيارة عند الدخول — تُرفع بعد التأكيد وتُحذف بعد يوم
+  const [entryPhoto, setEntryPhoto] = useState<Blob | null>(null)
+
+  // زيارات سابقة خرجت دون دفع — تذكير عند عودة السيارة
+  const [previousUnpaid, setPreviousUnpaid] = useState<SessionDetail[]>([])
+  const [dueSubs, setDueSubs] = useState<SubscriptionRow[]>([])
+  const [settlingId, setSettlingId] = useState<string | null>(null)
 
   const [mode, setMode] = useState<Mode>('search')
   const [lookup, setLookup] = useState<LookupPlateResult | null>(null)
@@ -179,9 +195,10 @@ export function GatePage() {
 
   /* ------------------------------ الكاميرا ------------------------------ */
   const handleDetected = useCallback(
-    (detected: string, meta: { confidence: number }) => {
+    (detected: string, meta: { confidence: number; photo?: Blob | null }) => {
       setCameraOpen(false)
       setOcrMeta({ detected, confidence: meta.confidence })
+      if (meta.photo) setEntryPhoto(meta.photo)
 
       if (!detected) {
         setOcrNotice('تعذر قراءة اللوحة، يرجى إدخال الرقم يدوياً')
@@ -219,6 +236,14 @@ export function GatePage() {
       setLookup(data)
       setOwnerName(data.vehicle?.owner_name ?? '')
       setPhone(data.vehicle?.phone ?? '')
+      const [unpaid, subsDue] = data.vehicle
+        ? await Promise.all([
+            listUnpaidForVehicle(data.vehicle.id).catch(() => []),
+            listDueSubscriptionsForVehicle(data.vehicle.id).catch(() => []),
+          ])
+        : [[], []]
+      setPreviousUnpaid(unpaid)
+      setDueSubs(subsDue)
     } catch {
       // الرسالة معروضة عبر lookupAction.error
     }
@@ -298,6 +323,14 @@ export function GatePage() {
         })
       }
 
+      if (entryPhoto) {
+        try {
+          await uploadSessionPhoto(data.session.id, entryPhoto)
+        } catch {
+          toast.warning('سُجّل الدخول، لكن تعذّر حفظ الصورة')
+        }
+      }
+
       setEntryResult(data)
       toast.success('تم تسجيل دخول السيارة')
     } catch {
@@ -347,16 +380,13 @@ export function GatePage() {
   }
 
   /* ------------------------ تذكير الاشتراك غير المدفوع ------------------------ */
-  const subBalance = Number(lookup?.subscription_balance ?? 0)
-  const subDue = Boolean(lookup?.subscription) && subBalance > 0
-
-  const openSubPay = () => {
-    if (!lookup?.subscription) return
+  // كل فترات الاشتراك غير المدفوعة: الحالية، والتجديد القادم، والمنتهية
+  const openSubPay = (row: SubscriptionRow) => {
     setSubPay({
-      subscriptionId: lookup.subscription.id,
-      plate: lookup.vehicle?.plate_number ?? plate,
-      amount: lookup.subscription.monthly_amount,
-      balance: subBalance,
+      subscriptionId: row.id,
+      plate: row.plate_number,
+      amount: row.monthly_amount,
+      balance: Number(row.balance),
     })
   }
 
@@ -367,15 +397,28 @@ export function GatePage() {
       () => null,
     )
     if (fresh) setLookup(fresh)
+    if (fresh?.vehicle) {
+      setDueSubs(await listDueSubscriptionsForVehicle(fresh.vehicle.id).catch(() => []))
+    }
   }
 
-  const subReminder = subDue && lookup?.subscription && (
-    <SubscriptionReminder
-      balance={subBalance}
-      paid={Number(lookup.subscription_paid ?? 0)}
-      amount={lookup.subscription.monthly_amount}
-      onCollect={openSubPay}
-    />
+  const subReminder = dueSubs.length > 0 && (
+    <div className="flex flex-col gap-2">
+      {dueSubs.map((row) => (
+        <SubscriptionReminder
+          key={row.id}
+          balance={Number(row.balance)}
+          paid={Number(row.paid_amount)}
+          amount={row.monthly_amount}
+          period={
+            row.computed_status === 'active'
+              ? null
+              : `${row.computed_status === 'upcoming' ? 'تجديد يبدأ' : 'فترة سابقة من'} ${formatDate(row.start_date)}`
+          }
+          onCollect={() => openSubPay(row)}
+        />
+      ))}
+    </div>
   )
 
   const subPayDialog = (
@@ -386,8 +429,40 @@ export function GatePage() {
     />
   )
 
+  /* --------------------- تحصيل زيارة سابقة غير مدفوعة --------------------- */
+  const unpaidTotal = previousUnpaid.reduce(
+    (sum, s) => sum + Math.max(0, Number(s.amount_due) - Number(s.prepaid_amount)),
+    0,
+  )
+
+  const settlePrevious = async (row: SessionDetail, method: PaymentMethod) => {
+    setSettlingId(row.id)
+    try {
+      const remaining = Math.max(0, Number(row.amount_due) - Number(row.prepaid_amount))
+      await settleSession(row.id, method, null, remaining)
+      toast.success(`تم تحصيل ${formatMoney(remaining)} ${CURRENCY} عن زيارة سابقة`)
+      setPreviousUnpaid((list) => list.filter((r) => r.id !== row.id))
+    } catch (err) {
+      toast.error(toArabicError(err))
+    } finally {
+      setSettlingId(null)
+    }
+  }
+
+  const unpaidReminder = previousUnpaid.length > 0 && (
+    <UnpaidReminder
+      rows={previousUnpaid}
+      total={unpaidTotal}
+      busyId={settlingId}
+      onSettle={(row, method) => void settlePrevious(row, method)}
+    />
+  )
+
   const reset = () => {
     setPlate('')
+    setEntryPhoto(null)
+    setPreviousUnpaid([])
+    setDueSubs([])
     setSubPay(null)
     setPlateError(null)
     setLookup(null)
@@ -440,6 +515,7 @@ export function GatePage() {
         </div>
 
         {subReminder && <div className="mt-4 text-start">{subReminder}</div>}
+        {unpaidReminder && <div className="mt-4 text-start">{unpaidReminder}</div>}
         {subPayDialog}
 
         <dl className="mt-5 grid grid-cols-2 gap-3 text-start">
@@ -715,6 +791,7 @@ export function GatePage() {
             )}
 
             {subReminder}
+            {unpaidReminder}
 
             {isInside && activeSession?.session_type === 'one_time' && (
               <p className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
@@ -817,6 +894,7 @@ export function GatePage() {
             </h2>
 
             {subReminder}
+            {unpaidReminder}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="اسم المالك" htmlFor="owner">
@@ -1020,6 +1098,8 @@ export function GatePage() {
               )}
             </div>
 
+            <CarPhotoPicker photo={entryPhoto} onChange={setEntryPhoto} />
+
             <Field label="ملاحظات" htmlFor="entry-notes">
               <Textarea
                 id="entry-notes"
@@ -1068,9 +1148,14 @@ export function GatePage() {
       {mode === 'exit' && preview && (
         <Card>
           <div className="flex flex-col gap-4">
-            <h2 className="text-base font-bold text-rose-700">
-              تسجيل خروج السيارة
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-rose-700">
+                تسجيل خروج السيارة
+              </h2>
+              <CarPhotoButton path={preview.session.photo_path} label="صورة الدخول" />
+            </div>
+
+            {unpaidReminder}
 
             <dl className="grid grid-cols-2 gap-3">
               <Detail label="وقت الدخول">
@@ -1425,11 +1510,14 @@ function SubscriptionReminder({
   balance,
   paid,
   amount,
+  period = null,
   onCollect,
 }: {
   balance: number
   paid: number
   amount: number | null
+  /** وصف الفترة إن لم تكن الحالية (تجديد قادم / فترة سابقة) */
+  period?: string | null
   onCollect: () => void
 }) {
   return (
@@ -1442,6 +1530,7 @@ function SubscriptionReminder({
         <div className="min-w-0 text-sm text-amber-900">
           <p className="font-bold">
             {paid > 0 ? 'الاشتراك مدفوع جزئياً' : 'الاشتراك غير مدفوع'}
+            {period && <span className="ms-1 font-normal">— {period}</span>}
           </p>
           <p className="mt-0.5">
             المتبقّي{' '}
@@ -1464,6 +1553,67 @@ function SubscriptionReminder({
       >
         تحصيل الاشتراك الآن
       </Button>
+    </div>
+  )
+}
+
+/** تذكير: السيارة خرجت سابقاً دون دفع وعليها مبلغ */
+function UnpaidReminder({
+  rows,
+  total,
+  busyId,
+  onSettle,
+}: {
+  rows: SessionDetail[]
+  total: number
+  busyId: string | null
+  onSettle: (row: SessionDetail, method: PaymentMethod) => void
+}) {
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border-2 border-rose-300 bg-rose-50 p-3" role="alert">
+      <p className="flex items-start gap-2 text-sm text-rose-900">
+        <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" aria-hidden />
+        <span>
+          <b>خرجت سابقاً دون دفع</b> — عليها{' '}
+          <span className="num text-base font-bold">{formatMoney(total)}</span> {CURRENCY}
+          {rows.length > 1 && <> عن <span className="num">{rows.length}</span> زيارات</>}
+        </span>
+      </p>
+      <ul className="flex flex-col gap-2">
+        {rows.map((row) => {
+          const remaining = Math.max(0, Number(row.amount_due) - Number(row.prepaid_amount))
+          return (
+            <li
+              key={row.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs text-slate-700 ring-1 ring-rose-100"
+            >
+              <span>
+                {formatDate(row.entry_time)} —{' '}
+                <span className="num font-bold text-rose-700">{formatMoney(remaining)}</span>{' '}
+                {CURRENCY}
+              </span>
+              <span className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant="success"
+                  loading={busyId === row.id}
+                  onClick={() => onSettle(row, 'cash')}
+                >
+                  تحصيل نقدي
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busyId === row.id}
+                  onClick={() => onSettle(row, 'transfer')}
+                >
+                  تحويل
+                </Button>
+              </span>
+            </li>
+          )
+        })}
+      </ul>
     </div>
   )
 }

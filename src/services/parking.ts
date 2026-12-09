@@ -336,3 +336,18 @@ export async function listPaymentsForSessions(sessionIds: string[]): Promise<Pay
   )
   return results.flat()
 }
+
+/** عمليات سابقة لهذه السيارة خرجت دون دفع — للتذكير عند عودتها */
+export async function listUnpaidForVehicle(vehicleId: string): Promise<SessionDetail[]> {
+  const { data, error } = await supabase
+    .from('session_details')
+    .select('*')
+    .eq('vehicle_id', vehicleId)
+    .eq('payment_status', 'unpaid')
+    .not('exit_time', 'is', null)
+    .order('exit_time', { ascending: false })
+    .limit(20)
+
+  if (error) throw new AppError(toArabicError(error))
+  return (data ?? []) as SessionDetail[]
+}

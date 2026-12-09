@@ -9,6 +9,7 @@ import {
   type OcrProgress,
 } from '@/services/ocr'
 import { toArabicError } from '@/lib/errors'
+import { compressImage } from '@/services/photos'
 
 interface PlateCameraProps {
   open: boolean
@@ -17,7 +18,10 @@ interface PlateCameraProps {
    * تُستدعى بالرقم المقروء (قد يكون فارغاً).
    * الشاشة المستدعية هي التي تعرضه للتأكيد — لا يُعتمد تلقائياً أبداً.
    */
-  onDetected: (plate: string, meta: { confidence: number; raw: string }) => void
+  onDetected: (
+    plate: string,
+    meta: { confidence: number; raw: string; photo: Blob | null },
+  ) => void
 }
 
 type Phase = 'idle' | 'starting' | 'live' | 'processing' | 'error'
@@ -107,6 +111,8 @@ export function PlateCamera({ open, onClose, onDetected }: PlateCameraProps) {
     setProgress({ progress: 0.02, label: 'جارٍ تجهيز الصورة…' })
 
     try {
+      // صورة السيارة نفسها (ملوّنة ومضغوطة) تُحفظ مع الدخول ليوم واحد
+      const photo = await compressImage(video).catch(() => null)
       const engine = getOcrEngine()
 
       // نجرّب الإطار كاملاً، ثم الجزء الأيمن وحده (بلا مربع «الأردن»).
@@ -154,6 +160,7 @@ export function PlateCamera({ open, onClose, onDetected }: PlateCameraProps) {
       onDetected(result.plate, {
         confidence: result.confidence,
         raw: result.rawText,
+        photo,
       })
     } catch (err) {
       setError(toArabicError(err))
@@ -179,6 +186,7 @@ export function PlateCamera({ open, onClose, onDetected }: PlateCameraProps) {
           img.src = url
         })
 
+        const photo = await compressImage(img).catch(() => null)
         const engine = getOcrEngine()
         let best: Awaited<ReturnType<typeof engine.recognize>> | null = null
 
@@ -212,6 +220,7 @@ export function PlateCamera({ open, onClose, onDetected }: PlateCameraProps) {
         onDetected(result.plate, {
           confidence: result.confidence,
           raw: result.rawText,
+          photo,
         })
       } catch (err) {
         setError(toArabicError(err))

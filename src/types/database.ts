@@ -118,6 +118,9 @@ export interface ParkingSession {
   payment_status: PaymentStatus
   payment_method: PaymentMethod | null
   notes: string | null
+  /** صورة الدخول — تُحذف بعد 24 ساعة */
+  photo_path?: string | null
+  photo_taken_at?: string | null
   created_by: string | null
   created_at: string
   updated_at: string
@@ -142,6 +145,9 @@ export interface CarInside {
   active_subscription_id: string | null
   active_subscription_end: string | null
   adjustments_count: number
+  /** صورة الدخول — تُحذف بعد 24 ساعة */
+  photo_path: string | null
+  photo_taken_at: string | null
 }
 
 export type SessionAdjustmentAction =

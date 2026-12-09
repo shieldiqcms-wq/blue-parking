@@ -37,6 +37,8 @@ import {
   type SessionPaymentTarget,
 } from '@/components/SessionPaymentDialog'
 import type { CarInside } from '@/types/database'
+import { CarPhotoButton } from '@/components/CarPhoto'
+import { cx } from '@/lib/cx'
 
 export function ActiveParkingPage() {
   const navigate = useNavigate()
@@ -211,7 +213,13 @@ export function ActiveParkingPage() {
                     </button>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3">
+                  <div
+                    className={cx(
+                      'grid gap-2 border-t border-slate-100 p-3',
+                      car.photo_path ? 'grid-cols-[auto_1fr_1fr]' : 'grid-cols-2',
+                    )}
+                  >
+                    <CarPhotoButton path={car.photo_path} size="md" />
                     <Button
                       variant="secondary"
                       onClick={() => openPayment(car, 'collect')}

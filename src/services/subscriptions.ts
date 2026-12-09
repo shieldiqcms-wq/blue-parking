@@ -250,3 +250,22 @@ export async function listSubscriptionPayments(
   if (error) throw new AppError(toArabicError(error))
   return (data ?? []) as SubscriptionPaymentDetail[]
 }
+
+/**
+ * كل اشتراكات السيارة (غير الملغاة) التي عليها مبلغ غير مدفوع — الحالي
+ * والقادم (تجديد لم يبدأ) والمنتهي. للتذكير عند البحث عن السيارة ودخولها.
+ */
+export async function listDueSubscriptionsForVehicle(
+  vehicleId: string,
+): Promise<SubscriptionRow[]> {
+  const { data, error } = await supabase
+    .from('subscription_status')
+    .select('*')
+    .eq('vehicle_id', vehicleId)
+    .eq('raw_status', 'active')
+    .gt('balance', 0)
+    .order('start_date', { ascending: true })
+
+  if (error) throw new AppError(toArabicError(error))
+  return (data ?? []) as SubscriptionRow[]
+}

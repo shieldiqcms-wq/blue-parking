@@ -16,7 +16,6 @@ import { useToast } from '@/hooks/useToast'
 import {
   cancelSubscription,
   createSubscriptionWithPayment,
-  extendSubscription,
   listSubscriptions,
   reactivateSubscription,
   searchVehiclesForSubscription,
@@ -50,6 +49,8 @@ import {
   Textarea,
 } from '@/components/ui'
 import { PlateInput } from '@/components/PlateInput'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { RenewSubscriptionDialog } from '@/components/RenewSubscriptionDialog'
 import {
   SubscriptionPayDialog,
   type SubscriptionDue,
@@ -121,21 +122,15 @@ export function SubscriptionsPage() {
       balance: Number(row.balance),
     })
 
-  const handleExtend = async (row: SubscriptionRow) => {
-    const base = row.end_date < ammanToday() ? ammanToday() : row.end_date
-    try {
-      await extendSubscription(row.id, addMonths(base, 1))
-      toast.success('تم تمديد الاشتراك شهراً إضافياً')
-      await subs.reload()
-    } catch (error) {
-      toast.error(toArabicError(error))
-    }
-  }
+  // التجديد بخيارات الدفع، والإلغاء بعد تأكيد
+  const [renewing, setRenewing] = useState<SubscriptionRow | null>(null)
+  const [cancelling, setCancelling] = useState<SubscriptionRow | null>(null)
 
   const handleCancel = async (row: SubscriptionRow) => {
     try {
       await cancelSubscription(row.id)
       toast.success('تم إلغاء الاشتراك')
+      setCancelling(null)
       await subs.reload()
     } catch (error) {
       toast.error(toArabicError(error))
@@ -248,8 +243,8 @@ export function SubscriptionsPage() {
                 row={row}
                 onEdit={() => openEdit(row)}
                 onPay={() => openPay(row)}
-                onExtend={() => void handleExtend(row)}
-                onCancel={() => void handleCancel(row)}
+                onExtend={() => setRenewing(row)}
+                onCancel={() => setCancelling(row)}
                 onReactivate={() => void handleReactivate(row)}
               />
             </li>
@@ -265,6 +260,36 @@ export function SubscriptionsPage() {
           setFormOpen(false)
           void subs.reload()
         }}
+      />
+
+      <RenewSubscriptionDialog
+        row={renewing}
+        onClose={() => setRenewing(null)}
+        onRenewed={() => {
+          setRenewing(null)
+          void subs.reload()
+        }}
+      />
+
+      <ConfirmDialog
+        open={cancelling !== null}
+        title="إلغاء الاشتراك"
+        confirmLabel="نعم، ألغِ الاشتراك"
+        message={
+          cancelling && (
+            <>
+              هل أنت متأكد من إلغاء اشتراك السيارة{' '}
+              <span className="num font-bold">{displayPlate(cancelling.plate_number)}</span>
+              {cancelling.owner_name && <> ({cancelling.owner_name})</>}؟
+              <br />
+              <span className="text-xs text-slate-500">
+                لن تُحذف أي بيانات: الدفعات والسجل تبقى كما هي، ويمكن إعادة التفعيل لاحقاً.
+              </span>
+            </>
+          )
+        }
+        onConfirm={() => (cancelling ? handleCancel(cancelling) : undefined)}
+        onClose={() => setCancelling(null)}
       />
 
       <SubscriptionPayDialog
@@ -391,7 +416,7 @@ function SubscriptionCard({
             onClick={onExtend}
             icon={<CalendarPlus className="h-4 w-4" aria-hidden />}
           >
-            تمديد شهر
+            تجديد / تمديد
           </Button>
           {row.raw_status === 'active' ? (
             <Button

@@ -8,6 +8,7 @@ import { useToast } from '@/hooks/useToast'
 import { Button } from '@/components/ui'
 import { cx } from '@/lib/cx'
 import { APP_NAME } from '@/lib/env'
+import { cleanupExpiredPhotos } from '@/services/photos'
 
 export function AppLayout() {
   const { profile, session, signOut } = useAuth()
@@ -19,6 +20,11 @@ export function AppLayout() {
   useEffect(() => {
     setMenuOpen(false)
   }, [location.pathname])
+
+  // حذف صور السيارات الأقدم من 24 ساعة — مرة عند فتح التطبيق
+  useEffect(() => {
+    if (online) void cleanupExpiredPhotos()
+  }, [online])
 
   const handleSignOut = async () => {
     try {
