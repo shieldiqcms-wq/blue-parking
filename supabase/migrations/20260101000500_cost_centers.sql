@@ -13,8 +13,26 @@
 -- parking : مصروف يخص الموقف (كهرباء الإنارة، حارس…)
 -- wash    : مصروف يخص غسيل السيارات (ماء، مواد تنظيف…)
 -- shared  : مصروف مشترك بين النشاطين (إيجار، كهرباء عامة…)
-alter table public.expenses
-  add column if not exists cost_center text not null default 'shared';
+-- يُضاف العمود ويُرجَّح تصنيف المصاريف القديمة مرة واحدة فقط — عند إضافته.
+-- إعادة تشغيل الملف لاحقاً لا تمسّ اختيار المالك لأي مصروف.
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'expenses' and column_name = 'cost_center'
+  ) then
+    alter table public.expenses
+      add column cost_center text not null default 'shared';
+
+    -- المصاريف السابقة: الماء يخص الغسيل غالباً، والرواتب للموقف، والباقي مشترك
+    update public.expenses
+    set cost_center = case
+                        when category = 'water' then 'wash'
+                        when category = 'staff' then 'parking'
+                        else 'shared'
+                      end;
+  end if;
+end $$;
 
 comment on column public.expenses.cost_center is
   'على أي نشاط يُحمّل المصروف: parking أو wash أو shared.';
@@ -35,16 +53,6 @@ end $$;
 create index if not exists expenses_cost_center_idx
   on public.expenses(cost_center);
 
--- المصاريف السابقة: نُرجّح حسب التصنيف
--- الماء يخص الغسيل غالباً، والباقي يبقى مشتركاً حتى يصحّحه المالك.
-update public.expenses
-set cost_center = case
-                    when category = 'water' then 'wash'
-                    when category = 'staff' then 'parking'
-                    else 'shared'
-                  end
-where cost_center = 'shared'
-  and created_at < now();
 
 -- ----------------------------------------------------------------------------
 -- 2. إضافة مصروف — مع مركز التكلفة
