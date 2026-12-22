@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useAsync } from '@/hooks/useAsync'
 import { useTicker } from '@/hooks/useOnline'
-import { listCarsInside } from '@/services/parking'
+import { getUnpaidTotals, listCarsInside } from '@/services/parking'
 import {
   Badge,
   Button,
@@ -46,6 +46,13 @@ export function ActiveParkingPage() {
   useTicker(60_000) // تحديث المدة الظاهرة كل دقيقة
 
   const cars = useAsync(() => listCarsInside(search), [search])
+
+  // ديون سابقة على السيارات الموجودة — تُرى قبل أن يصل السائق للخروج
+  const vehicleKey = (cars.data ?? []).map((c) => c.vehicle_id).join(',')
+  const debts = useAsync(
+    () => getUnpaidTotals(vehicleKey ? vehicleKey.split(',') : []),
+    [vehicleKey],
+  )
 
   // نافذة الدفع: تحصيل / تصحيح / تحويل لاشتراك
   const [payTarget, setPayTarget] = useState<SessionPaymentTarget | null>(null)
@@ -130,6 +137,7 @@ export function ActiveParkingPage() {
             const minutes = minutesSince(car.entry_time)
             const monthly = car.session_type === 'monthly'
             const prepaid = Number(car.prepaid_amount ?? 0)
+            const debt = debts.data?.get(car.vehicle_id) ?? 0
             // اشتركت بعد أن دخلت: الدخول ما زال «زيارة» والاشتراك ساري الآن
             const subscribedAfterEntry = !monthly && Boolean(car.active_subscription_id)
 
@@ -158,6 +166,11 @@ export function ActiveParkingPage() {
                           ) : (
                             <Badge tone="amber">غير مدفوع</Badge>
                           ))}
+                        {debt > 0 && (
+                          <Badge tone="red">
+                            عليها {formatMoney(debt)} {CURRENCY} من قبل
+                          </Badge>
+                        )}
                         {car.adjustments_count > 0 && (
                           <Badge tone="slate">معدّلة</Badge>
                         )}

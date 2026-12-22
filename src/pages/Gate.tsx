@@ -18,6 +18,7 @@ import {
 import { PlateCamera } from '@/components/PlateCamera'
 import { PlateInput } from '@/components/PlateInput'
 import { ServiceDialog } from '@/components/ServiceDialog'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { CarPhotoButton, CarPhotoPicker } from '@/components/CarPhoto'
 import { uploadSessionPhoto } from '@/services/photos'
 import { listDueSubscriptionsForVehicle } from '@/services/subscriptions'
@@ -111,6 +112,35 @@ export function GatePage() {
   // زيارات سابقة خرجت دون دفع — تذكير عند عودة السيارة
   const [previousUnpaid, setPreviousUnpaid] = useState<SessionDetail[]>([])
   const [dueSubs, setDueSubs] = useState<SubscriptionRow[]>([])
+  // تعذّر التحقق: نُظهره صراحة بدل إخفاء دين محتمل
+  const [debtsFailedFor, setDebtsFailedFor] = useState<string | null>(null)
+  const [confirmExitOpen, setConfirmExitOpen] = useState(false)
+  const debtsRequest = useRef(0)
+
+  /**
+   * يحمّل كل ما على السيارة: زيارات خرجت دون دفع + اشتراكات غير مدفوعة.
+   * يُستدعى عند البحث وعند فتح الخروج مباشرة من «السيارات الموجودة».
+   */
+  const loadDebts = useCallback(async (vehicleId: string | null) => {
+    const request = ++debtsRequest.current
+    setPreviousUnpaid([])
+    setDueSubs([])
+    setDebtsFailedFor(null)
+    if (!vehicleId) return
+
+    try {
+      const [unpaid, subsDue] = await Promise.all([
+        listUnpaidForVehicle(vehicleId),
+        listDueSubscriptionsForVehicle(vehicleId),
+      ])
+      // نتيجة متأخرة لسيارة سابقة لا تُعرض على السيارة الحالية
+      if (request !== debtsRequest.current) return
+      setPreviousUnpaid(unpaid)
+      setDueSubs(subsDue)
+    } catch {
+      if (request === debtsRequest.current) setDebtsFailedFor(vehicleId)
+    }
+  }, [])
   const [settlingId, setSettlingId] = useState<string | null>(null)
 
   const [mode, setMode] = useState<Mode>('search')
@@ -188,10 +218,11 @@ export function GatePage() {
         setPlate(data.vehicle.plate_number)
         setCollected(formatMoney(data.remaining_amount))
         setMode('exit')
+        void loadDebts(data.vehicle.id)
         setServices(await listSessionServices(data.session.id).catch(() => []))
       })
       .catch(() => undefined)
-  }, [presetSessionId, runPreview])
+  }, [presetSessionId, runPreview, loadDebts])
 
   /* ------------------------------ الكاميرا ------------------------------ */
   const handleDetected = useCallback(
@@ -236,14 +267,7 @@ export function GatePage() {
       setLookup(data)
       setOwnerName(data.vehicle?.owner_name ?? '')
       setPhone(data.vehicle?.phone ?? '')
-      const [unpaid, subsDue] = data.vehicle
-        ? await Promise.all([
-            listUnpaidForVehicle(data.vehicle.id).catch(() => []),
-            listDueSubscriptionsForVehicle(data.vehicle.id).catch(() => []),
-          ])
-        : [[], []]
-      setPreviousUnpaid(unpaid)
-      setDueSubs(subsDue)
+      await loadDebts(data.vehicle?.id ?? null)
     } catch {
       // الرسالة معروضة عبر lookupAction.error
     }
@@ -397,9 +421,7 @@ export function GatePage() {
       () => null,
     )
     if (fresh) setLookup(fresh)
-    if (fresh?.vehicle) {
-      setDueSubs(await listDueSubscriptionsForVehicle(fresh.vehicle.id).catch(() => []))
-    }
+    if (fresh?.vehicle) await loadDebts(fresh.vehicle.id)
   }
 
   const subReminder = dueSubs.length > 0 && (
@@ -458,11 +480,32 @@ export function GatePage() {
     />
   )
 
+  const debtsWarning = debtsFailedFor && (
+    <div
+      className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-amber-200"
+      role="alert"
+    >
+      <span>تعذّر التحقق من المبالغ السابقة على هذه السيارة</span>
+      <Button size="sm" variant="secondary" onClick={() => void loadDebts(debtsFailedFor)}>
+        إعادة
+      </Button>
+    </div>
+  )
+
+  const subsDueTotal = dueSubs.reduce((sum, r) => sum + Number(r.balance), 0)
+  const debtsTotal = unpaidTotal + subsDueTotal
+
+  /** قبل الخروج: إن بقي على السيارة مبلغ سابق نسأل أولاً */
+  const requestExit = () => {
+    if (debtsTotal > 0) setConfirmExitOpen(true)
+    else void doExit()
+  }
+
   const reset = () => {
     setPlate('')
     setEntryPhoto(null)
-    setPreviousUnpaid([])
-    setDueSubs([])
+    setConfirmExitOpen(false)
+    void loadDebts(null)
     setSubPay(null)
     setPlateError(null)
     setLookup(null)
@@ -650,6 +693,14 @@ export function GatePage() {
             {formatDateTime(exitResult.session.exit_time)}
           </Detail>
         </dl>
+
+        {(unpaidReminder || subReminder) && (
+          <div className="mt-4 flex flex-col gap-3 text-start">
+            {unpaidReminder}
+            {subReminder}
+          </div>
+        )}
+        {subPayDialog}
       </SuccessScreen>
     )
   }
@@ -792,6 +843,7 @@ export function GatePage() {
 
             {subReminder}
             {unpaidReminder}
+            {debtsWarning}
 
             {isInside && activeSession?.session_type === 'one_time' && (
               <p className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
@@ -1156,6 +1208,8 @@ export function GatePage() {
             </div>
 
             {unpaidReminder}
+            {subReminder}
+            {debtsWarning}
 
             <dl className="grid grid-cols-2 gap-3">
               <Detail label="وقت الدخول">
@@ -1231,6 +1285,25 @@ export function GatePage() {
                   </p>
                 )}
             </div>
+
+            {/* المطلوب من السائق الآن = هذه الزيارة + ما عليه من قبل */}
+            {debtsTotal > 0 && (
+              <dl className="flex flex-col gap-1.5 rounded-xl border-2 border-rose-200 bg-white px-3.5 py-3 text-sm">
+                <DueLine label="هذه الزيارة" value={dueAmount} />
+                {unpaidTotal > 0 && <DueLine label="زيارات سابقة غير مدفوعة" value={unpaidTotal} />}
+                {subsDueTotal > 0 && <DueLine label="اشتراك غير مدفوع" value={subsDueTotal} />}
+                <div className="mt-1 flex items-center justify-between gap-3 border-t border-slate-100 pt-2 font-bold text-rose-700">
+                  <dt>إجمالي المطلوب من السائق</dt>
+                  <dd>
+                    <span className="num text-lg">{formatMoney(dueAmount + debtsTotal)}</span>{' '}
+                    {CURRENCY}
+                  </dd>
+                </div>
+                <p className="text-xs text-slate-500">
+                  المبالغ السابقة تُحصَّل من أزرارها بالأعلى، وزر الخروج يحصّل هذه الزيارة فقط.
+                </p>
+              </dl>
+            )}
 
             {/* ---------------------- الخدمات ---------------------- */}
             <div className="rounded-xl border border-slate-200 p-3">
@@ -1431,7 +1504,7 @@ export function GatePage() {
               <Button
                 size="xl"
                 variant="danger"
-                onClick={() => void doExit()}
+                onClick={requestExit}
                 loading={exitAction.pending}
                 disabled={!online}
                 icon={
@@ -1461,6 +1534,29 @@ export function GatePage() {
       />
 
       {subPayDialog}
+
+      <ConfirmDialog
+        open={confirmExitOpen}
+        title="على السيارة مبلغ سابق"
+        confirmLabel="خروج بدون تحصيله"
+        cancelLabel="رجوع للتحصيل"
+        message={
+          <>
+            السيارة <span className="num font-bold">{displayPlate(plate)}</span> عليها{' '}
+            <span className="num font-bold text-rose-700">{formatMoney(debtsTotal)}</span>{' '}
+            {CURRENCY} من قبل ولم تُحصَّل. هل تريد إخراجها دون تحصيل هذا المبلغ؟
+            <br />
+            <span className="text-xs text-slate-500">
+              سيبقى المبلغ مسجّلاً عليها ويظهر التذكير في المرة القادمة.
+            </span>
+          </>
+        }
+        onConfirm={async () => {
+          await doExit()
+          setConfirmExitOpen(false)
+        }}
+        onClose={() => setConfirmExitOpen(false)}
+      />
 
       <SessionPaymentDialog
         target={sessionPayTarget}
@@ -1557,6 +1653,15 @@ function SubscriptionReminder({
   )
 }
 
+function DueLine({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex items-center justify-between gap-3 text-slate-700">
+      <dt>{label}</dt>
+      <dd className="num font-semibold">{formatMoney(value)}</dd>
+    </div>
+  )
+}
+
 /** تذكير: السيارة خرجت سابقاً دون دفع وعليها مبلغ */
 function UnpaidReminder({
   rows,
@@ -1576,7 +1681,8 @@ function UnpaidReminder({
         <span>
           <b>خرجت سابقاً دون دفع</b> — عليها{' '}
           <span className="num text-base font-bold">{formatMoney(total)}</span> {CURRENCY}
-          {rows.length > 1 && <> عن <span className="num">{rows.length}</span> زيارات</>}
+          {rows.length === 2 && " عن زيارتين"}
+          {rows.length > 2 && <> عن <span className="num">{rows.length}</span> زيارات</>}
         </span>
       </p>
       <ul className="flex flex-col gap-2">

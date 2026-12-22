@@ -351,3 +351,27 @@ export async function listUnpaidForVehicle(vehicleId: string): Promise<SessionDe
   if (error) throw new AppError(toArabicError(error))
   return (data ?? []) as SessionDetail[]
 }
+
+/** ما على كل سيارة من زيارات سابقة خرجت دون دفع: vehicle_id ← المجموع */
+export async function getUnpaidTotals(vehicleIds: string[]): Promise<Map<string, number>> {
+  const totals = new Map<string, number>()
+
+  for (let i = 0; i < vehicleIds.length; i += 100) {
+    const { data, error } = await supabase
+      .from('session_details')
+      .select('vehicle_id, amount_due, prepaid_amount')
+      .in('vehicle_id', vehicleIds.slice(i, i + 100))
+      .eq('payment_status', 'unpaid')
+      .not('exit_time', 'is', null)
+      .limit(1000)
+    if (error) throw new AppError(toArabicError(error))
+
+    for (const row of data ?? []) {
+      const remaining = Math.max(0, Number(row.amount_due) - Number(row.prepaid_amount))
+      if (remaining > 0) {
+        totals.set(row.vehicle_id, (totals.get(row.vehicle_id) ?? 0) + remaining)
+      }
+    }
+  }
+  return totals
+}
