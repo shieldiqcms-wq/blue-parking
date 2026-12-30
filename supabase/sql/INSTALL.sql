@@ -14,7 +14,7 @@
 -- ملاحظة: إذا كانت القاعدة تحتوي جداول قديمة بنفس الأسماء، سيتوقف التنفيذ
 --         برسالة واضحة. في هذه الحالة شغّل 00_inspect.sql ثم 01_reset.sql.
 --
--- الملفات المدمجة (10):
+-- الملفات المدمجة (11):
 --   1) 20260101000000_schema.sql
 --   2) 20260101000100_functions.sql
 --   3) 20260101000200_rls.sql
@@ -25,6 +25,7 @@
 --   8) 20260101000700_subscription_payments.sql
 --   9) 20260101000800_session_corrections.sql
 --   10) 20260101000900_car_photos.sql
+--   11) 20260101001000_subscription_corrections.sql
 -- ==============================================================================
 
 
@@ -5297,6 +5298,33 @@ grant select on public.current_cars_inside to authenticated;
 -- ============================================================================
 revoke execute on all functions in schema public from public;
 revoke execute on all functions in schema public from anon;
+
+
+-- ==============================================================================
+-- ملف: 20260101001000_subscription_corrections.sql
+-- ==============================================================================
+
+-- ============================================================================
+-- Blue Parking — 0011 : قيود تصحيح على دفعات الاشتراكات
+-- ----------------------------------------------------------------------------
+-- نفس مبدأ payments (0009): الدفعة المسجّلة بالخطأ لا تُحذف، بل يُضاف قيد
+-- عكسي سالب بتاريخها نفسه، فتصحّ كل التقارير لأنها تجمع amount.
+-- إضافات فقط — لا يغيّر أي دفعة موجودة.
+-- ============================================================================
+alter table public.subscription_payments
+  add column if not exists kind              text not null default 'payment',
+  add column if not exists correction_reason text;
+
+alter table public.subscription_payments drop constraint if exists sub_payments_amount_valid;
+alter table public.subscription_payments
+  add constraint sub_payments_amount_valid check (
+    (kind = 'payment' and amount > 0 and amount <= 99999.99)
+    or (kind = 'correction' and amount <> 0 and abs(amount) <= 99999.99)
+  );
+
+alter table public.subscription_payments drop constraint if exists sub_payments_kind_valid;
+alter table public.subscription_payments
+  add constraint sub_payments_kind_valid check (kind in ('payment', 'correction'));
 
 
 -- ==============================================================================
