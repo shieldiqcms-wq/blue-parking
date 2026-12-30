@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase'
 import { AppError, toArabicError } from '@/lib/errors'
 import { normalizePlate } from '@/lib/plate'
+import { ammanToday } from '@/lib/format'
 import type {
   ComputedSubscriptionStatus,
   PaymentMethod,
@@ -268,4 +269,47 @@ export async function listDueSubscriptionsForVehicle(
 
   if (error) throw new AppError(toArabicError(error))
   return (data ?? []) as SubscriptionRow[]
+}
+
+/** إلغاء اشتراك سُجّل بالخطأ مع عكس مدفوعه من الدخل (قيود عكسية بلا حذف) */
+export async function cancelSubscriptionReversing(id: string): Promise<{ reversed: number }> {
+  const { data, error } = await supabase.rpc('cancel_subscription_reversing_payments', {
+    p_subscription_id: id,
+  })
+  if (error) throw new AppError(toArabicError(error))
+  return data as { reversed: number }
+}
+
+/** اشتراكات غير ملغاة لم تنتهِ بعد (سارية أو قادمة) لسيارات أو لرقم لوحة */
+export async function listCurrentSubscriptions(
+  target: { vehicleIds: string[] } | { plate: string },
+): Promise<SubscriptionRow[]> {
+  const base = () =>
+    supabase
+      .from('subscription_status')
+      .select('*')
+      .eq('raw_status', 'active')
+      .gte('end_date', ammanToday())
+      .order('start_date', { ascending: true })
+
+  if ('plate' in target) {
+    const normalized = normalizePlate(target.plate)
+    if (!normalized) return []
+    const { data, error } = await base().eq('plate_normalized', normalized)
+    if (error) throw new AppError(toArabicError(error))
+    return (data ?? []) as SubscriptionRow[]
+  }
+
+  const rows: SubscriptionRow[] = []
+  for (let i = 0; i < target.vehicleIds.length; i += 100) {
+    const { data, error } = await base().in('vehicle_id', target.vehicleIds.slice(i, i + 100))
+    if (error) throw new AppError(toArabicError(error))
+    rows.push(...((data ?? []) as SubscriptionRow[]))
+  }
+  return rows
+}
+
+/** بصمة الاشتراكات الموجودة — الموافقة تسري عليها فقط، وأي اشتراك جديد يعيد السؤال */
+export function subscriptionsKey(rows: SubscriptionRow[]): string {
+  return rows.map((r) => r.id).join(',')
 }

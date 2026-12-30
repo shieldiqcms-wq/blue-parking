@@ -364,6 +364,8 @@ subs_payments as (
     ('create_subscription',
      'public.create_subscription(date,date,numeric,text,numeric,text,uuid,text,text,text,text)'),
     ('pay_subscription', 'public.pay_subscription(uuid,numeric,text,text)'),
+    ('cancel_subscription_reversing_payments',
+     'public.cancel_subscription_reversing_payments(uuid,text)'),
     ('collect_session_payment', 'public.collect_session_payment(uuid,numeric,text,text)'),
     ('correct_session_payment', 'public.correct_session_payment(uuid,numeric,text,text)'),
     ('convert_session_to_subscription',

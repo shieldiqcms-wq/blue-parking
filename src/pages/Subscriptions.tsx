@@ -15,8 +15,11 @@ import { useAsync } from '@/hooks/useAsync'
 import { useToast } from '@/hooks/useToast'
 import {
   cancelSubscription,
+  cancelSubscriptionReversing,
+  listCurrentSubscriptions,
   createSubscriptionWithPayment,
   listSubscriptions,
+  subscriptionsKey,
   reactivateSubscription,
   searchVehiclesForSubscription,
   updateSubscription,
@@ -50,6 +53,7 @@ import {
 } from '@/components/ui'
 import { PlateInput } from '@/components/PlateInput'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { ExistingSubscriptionWarning } from '@/components/ExistingSubscriptionWarning'
 import { RenewSubscriptionDialog } from '@/components/RenewSubscriptionDialog'
 import {
   SubscriptionPayDialog,
@@ -100,6 +104,13 @@ export function SubscriptionsPage() {
     return listSubscriptions({ status: filter, search })
   }, [filter, search])
 
+  // الفترات السارية والقادمة لنفس السيارات — لإظهار «تم تجديده» على البطاقة
+  const vehicleKey = [...new Set((subs.data ?? []).map((r) => r.vehicle_id))].join(',')
+  const current = useAsync(
+    () => listCurrentSubscriptions({ vehicleIds: vehicleKey ? vehicleKey.split(',') : [] }),
+    [vehicleKey, subs.data],
+  )
+
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<SubscriptionRow | null>(null)
   const [paying, setPaying] = useState<SubscriptionDue | null>(null)
@@ -126,10 +137,25 @@ export function SubscriptionsPage() {
   const [renewing, setRenewing] = useState<SubscriptionRow | null>(null)
   const [cancelling, setCancelling] = useState<SubscriptionRow | null>(null)
 
+  // مصير المبلغ المدفوع عند الإلغاء — لا اختيار افتراضي، يجب أن يُحدَّد
+  const [paidFate, setPaidFate] = useState<'keep' | 'reverse' | null>(null)
+
+  const openCancel = (row: SubscriptionRow) => {
+    setPaidFate(null)
+    setCancelling(row)
+  }
+
   const handleCancel = async (row: SubscriptionRow) => {
     try {
-      await cancelSubscription(row.id)
-      toast.success('تم إلغاء الاشتراك')
+      if (paidFate === 'reverse') {
+        const { reversed } = await cancelSubscriptionReversing(row.id)
+        toast.success(
+          `تم الإلغاء، وخُصم ${formatMoney(reversed)} ${CURRENCY} من دخل يوم الدفع`,
+        )
+      } else {
+        await cancelSubscription(row.id)
+        toast.success('تم إلغاء الاشتراك')
+      }
       setCancelling(null)
       await subs.reload()
     } catch (error) {
@@ -244,7 +270,8 @@ export function SubscriptionsPage() {
                 onEdit={() => openEdit(row)}
                 onPay={() => openPay(row)}
                 onExtend={() => setRenewing(row)}
-                onCancel={() => setCancelling(row)}
+                onCancel={() => openCancel(row)}
+                renewal={findRenewal(row, current.data ?? [])}
                 onReactivate={() => void handleReactivate(row)}
               />
             </li>
@@ -283,11 +310,33 @@ export function SubscriptionsPage() {
               {cancelling.owner_name && <> ({cancelling.owner_name})</>}؟
               <br />
               <span className="text-xs text-slate-500">
-                لن تُحذف أي بيانات: الدفعات والسجل تبقى كما هي، ويمكن إعادة التفعيل لاحقاً.
+                لن تُحذف أي بيانات، ويمكن إعادة التفعيل لاحقاً.
               </span>
+              {Number(cancelling.paid_amount) > 0 && (
+                <fieldset className="mt-3 flex flex-col gap-2">
+                  <legend className="mb-1 font-bold text-slate-900">
+                    مسجّل عليه مدفوع{' '}
+                    <span className="num">{formatMoney(cancelling.paid_amount)}</span> {CURRENCY} —
+                    هل قُبض فعلاً؟
+                  </legend>
+                  <PaidFateOption
+                    checked={paidFate === 'keep'}
+                    onSelect={() => setPaidFate('keep')}
+                    title="نعم، المبلغ قُبض فعلاً"
+                    description="يبقى محسوباً في الدخل"
+                  />
+                  <PaidFateOption
+                    checked={paidFate === 'reverse'}
+                    onSelect={() => setPaidFate('reverse')}
+                    title="لا، سُجّل بالخطأ"
+                    description="يُخصم من دخل يوم الدفع، وتبقى الدفعة ظاهرة في السجل"
+                  />
+                </fieldset>
+              )}
             </>
           )
         }
+        confirmDisabled={Number(cancelling?.paid_amount ?? 0) > 0 && paidFate === null}
         onConfirm={() => (cancelling ? handleCancel(cancelling) : undefined)}
         onClose={() => setCancelling(null)}
       />
@@ -306,8 +355,46 @@ export function SubscriptionsPage() {
 
 /* ------------------------------ بطاقة الاشتراك ----------------------------- */
 
+/** الفترة التالية لهذه السيارة إن كان الاشتراك قد جُدِّد */
+function findRenewal(row: SubscriptionRow, current: SubscriptionRow[]): SubscriptionRow | null {
+  if (row.raw_status !== 'active') return null
+  return (
+    current.find(
+      (r) => r.vehicle_id === row.vehicle_id && r.id !== row.id && r.end_date > row.end_date,
+    ) ?? null
+  )
+}
+
+function PaidFateOption({
+  checked,
+  onSelect,
+  title,
+  description,
+}: {
+  checked: boolean
+  onSelect: () => void
+  title: string
+  description: string
+}) {
+  return (
+    <label
+      className={cx(
+        'flex cursor-pointer items-start gap-2.5 rounded-xl border-2 px-3 py-2 transition',
+        checked ? 'border-brand-500 bg-brand-50' : 'border-slate-200',
+      )}
+    >
+      <input type="radio" name="paid-fate" checked={checked} onChange={onSelect} className="mt-1.5 h-4 w-4" />
+      <span>
+        <b>{title}</b>
+        <span className="block text-xs text-slate-500">{description}</span>
+      </span>
+    </label>
+  )
+}
+
 function SubscriptionCard({
   row,
+  renewal,
   onEdit,
   onPay,
   onExtend,
@@ -315,6 +402,7 @@ function SubscriptionCard({
   onReactivate,
 }: {
   row: SubscriptionRow
+  renewal: SubscriptionRow | null
   onEdit: () => void
   onPay: () => void
   onExtend: () => void
@@ -379,6 +467,18 @@ function SubscriptionCard({
             </span>
           )}
         </div>
+
+        {renewal && (
+          <p className="flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-900 ring-1 ring-emerald-200">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
+            <span>
+              <b>تم تجديده</b> —{' '}
+              {renewal.computed_status === 'upcoming'
+                ? `يبدأ من ${formatDate(renewal.start_date)}`
+                : `ساري حتى ${formatDate(renewal.end_date)}`}
+            </span>
+          </p>
+        )}
 
         {row.monthly_amount !== null && (
           <div
@@ -531,6 +631,8 @@ export function SubscriptionForm({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const hadAmount = useRef(false)
+  const [existing, setExisting] = useState<SubscriptionRow[]>([])
+  const [acceptedKey, setAcceptedKey] = useState<string | null>(null)
 
   // تهيئة النموذج عند كل فتح
   useEffect(() => {
@@ -596,6 +698,24 @@ export function SubscriptionForm({
       window.clearTimeout(timer)
     }
   }, [normalized, open, editing, selected, toast])
+
+  // تنبيه مبكر: للسيارة المختارة اشتراك ساري أو قادم
+  const selectedId = selected?.id
+  useEffect(() => {
+    setExisting([])
+    setAcceptedKey(null)
+    if (!open || editing || !selectedId) return
+
+    let cancelled = false
+    listCurrentSubscriptions({ vehicleIds: [selectedId] })
+      .then((rows) => {
+        if (!cancelled) setExisting(rows)
+      })
+      .catch(() => undefined) // يُعاد الفحص عند الحفظ
+    return () => {
+      cancelled = true
+    }
+  }, [open, editing, selectedId])
 
   const amountValue = amount.trim() === '' ? null : Number(amount)
   const hasAmount = amountValue !== null && !Number.isNaN(amountValue) && amountValue > 0
@@ -673,6 +793,16 @@ export function SubscriptionForm({
 
     setSaving(true)
     try {
+      // فحص لحظة الحفظ: يمنع التكرار حتى لو سُجّل اشتراك قبل ثوانٍ
+      const current = await listCurrentSubscriptions(
+        selected ? { vehicleIds: [selected.id] } : { plate },
+      )
+      setExisting(current)
+      if (current.length > 0 && acceptedKey !== subscriptionsKey(current)) {
+        setError('لهذه السيارة اشتراك مسجّل — راجع التنبيه وأكّد إن كنت تريد اشتراكاً إضافياً')
+        return
+      }
+
       const result = await createSubscriptionWithPayment({
         vehicleId: selected?.id ?? null,
         plate: selected ? null : plate,
@@ -694,6 +824,7 @@ export function SubscriptionForm({
       } else if (Number(result.paid_amount) > 0) {
         parts.push('— مدفوع بالكامل')
       }
+      if (startDate > today) parts.push(`— يبدأ من ${formatDate(startDate)}`)
       toast.success(parts.join(' '))
       onSaved()
     } catch (err) {
@@ -863,6 +994,13 @@ export function SubscriptionForm({
           ))}
         </div>
 
+        {!editing && startDate > today && (
+          <p className="rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-900 ring-1 ring-amber-200">
+            انتبه: الاشتراك يبدأ من <b>{formatDate(startDate)}</b> — لن يكون سارياً اليوم، وسيظهر
+            تحت «لم تبدأ».
+          </p>
+        )}
+
         {/* ------------------------------ القيمة ------------------------------ */}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field
@@ -982,6 +1120,15 @@ export function SubscriptionForm({
             rows={2}
           />
         </Field>
+
+        <ExistingSubscriptionWarning
+          rows={existing}
+          confirmed={existing.length > 0 && acceptedKey === subscriptionsKey(existing)}
+          onConfirmedChange={(ok) => {
+            setAcceptedKey(ok ? subscriptionsKey(existing) : null)
+            setError(null)
+          }}
+        />
 
         {error && (
           <p

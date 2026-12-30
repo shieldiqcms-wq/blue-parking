@@ -9,6 +9,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   cancelLabel = 'تراجع',
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: {
@@ -17,6 +18,8 @@ export function ConfirmDialog({
   message: ReactNode
   confirmLabel: string
   cancelLabel?: string
+  /** حتى يختار المستخدم ما يلزم داخل الرسالة */
+  confirmDisabled?: boolean
   onConfirm: () => Promise<void> | void
   onClose: () => void
 }) {
@@ -41,7 +44,7 @@ export function ConfirmDialog({
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             {cancelLabel}
           </Button>
-          <Button variant="danger" onClick={() => void confirm()} loading={busy}>
+          <Button variant="danger" onClick={() => void confirm()} loading={busy} disabled={confirmDisabled}>
             {confirmLabel}
           </Button>
         </>

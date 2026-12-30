@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CheckCircle2, Clock, SplitSquareHorizontal } from 'lucide-react'
 import { useToast } from '@/hooks/useToast'
-import { createSubscriptionWithPayment, listSubscriptions } from '@/services/subscriptions'
+import {
+  createSubscriptionWithPayment,
+  listCurrentSubscriptions,
+  listSubscriptions,
+  subscriptionsKey,
+} from '@/services/subscriptions'
+import { ExistingSubscriptionWarning } from '@/components/ExistingSubscriptionWarning'
 import { toArabicError } from '@/lib/errors'
 import { addDays, addMonths, ammanToday, formatDate, formatMoney } from '@/lib/format'
 import { displayPlate } from '@/lib/plate'
@@ -60,6 +66,9 @@ export function RenewSubscriptionDialog({
   const [method, setMethod] = useState<PaymentMethod>('cash')
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // فترات أخرى سارية أو قادمة غير الفترة التي تُجدَّد — أي أنه جُدّد من قبل
+  const [existing, setExisting] = useState<SubscriptionRow[]>([])
+  const [acceptedKey, setAcceptedKey] = useState<string | null>(null)
 
   // آخر نهاية لأي اشتراك غير ملغى لهذه السيارة — حتى لا تتداخل الفترات
   useEffect(() => {
@@ -71,15 +80,29 @@ export function RenewSubscriptionDialog({
     setMethod('cash')
     setError(null)
     setLastEnd(row.end_date)
+    setExisting([])
+    setAcceptedKey(null)
+
+    let cancelled = false
+    listCurrentSubscriptions({ vehicleIds: [row.vehicle_id] })
+      .then((rows) => {
+        if (!cancelled) setExisting(rows.filter((r) => r.id !== row.id))
+      })
+      .catch(() => undefined)
 
     listSubscriptions({ status: 'all', search: row.plate_number })
       .then((rows) => {
+        if (cancelled) return
         const ends = rows
           .filter((r) => r.vehicle_id === row.vehicle_id && r.raw_status === 'active')
           .map((r) => r.end_date)
         if (ends.length) setLastEnd(ends.sort().at(-1) ?? row.end_date)
       })
       .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+    }
   }, [row])
 
   const startDate = useMemo(() => {
@@ -126,6 +149,16 @@ export function RenewSubscriptionDialog({
 
     setSaving(true)
     try {
+      // فحص لحظة الحفظ: يمنع التكرار حتى لو سُجّل اشتراك قبل ثوانٍ
+      const current = (
+        await listCurrentSubscriptions({ vehicleIds: [row.vehicle_id] })
+      ).filter((r) => r.id !== row.id)
+      setExisting(current)
+      if (current.length > 0 && acceptedKey !== subscriptionsKey(current)) {
+        setError('لهذه السيارة اشتراك مسجّل — راجع التنبيه وأكّد إن كنت تريد اشتراكاً إضافياً')
+        return
+      }
+
       const result = await createSubscriptionWithPayment({
         vehicleId: row.vehicle_id,
         startDate,
@@ -288,6 +321,15 @@ export function RenewSubscriptionDialog({
               </Field>
             </div>
           )}
+
+          <ExistingSubscriptionWarning
+            rows={existing}
+            confirmed={existing.length > 0 && acceptedKey === subscriptionsKey(existing)}
+            onConfirmedChange={(ok) => {
+              setAcceptedKey(ok ? subscriptionsKey(existing) : null)
+              setError(null)
+            }}
+          />
 
           {error && (
             <p className="rounded-xl bg-rose-50 px-3 py-2.5 text-sm font-medium text-rose-700" role="alert">

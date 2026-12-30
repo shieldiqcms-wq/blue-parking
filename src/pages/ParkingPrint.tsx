@@ -554,7 +554,10 @@ function DaySection({
                 <tr key={p.id}>
                   <td className="font-bold"><span className="num">{displayPlate(p.plate_number)}</span></td>
                   <td>{p.owner_name || '—'}</td>
-                  <td className="font-semibold"><span className="num">{formatMoney(p.amount)}</span></td>
+                  <td className="font-semibold">
+                    <span className="num">{formatMoney(p.amount)}</span>
+                    {p.amount < 0 && <span className="ms-1 text-[10px] text-rose-700">تصحيح</span>}
+                  </td>
                   <td>
                     <MethodCell methods={sumByMethod([p])} />
                   </td>
